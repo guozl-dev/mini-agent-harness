@@ -7,6 +7,7 @@ import re
 import zipfile
 from collections import Counter
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 
 
@@ -16,7 +17,7 @@ def fen(value: str) -> int:
     return int(value.replace(".", ""))
 
 
-def reconcile(path: Path) -> dict:
+def reconcile(path: Path, *, receipts: list | None = None) -> dict:
     with zipfile.ZipFile(path) as archive:
         files = [f for f in archive.infolist() if not f.is_dir()]
         if len(files) != 2 or sum(f.file_size for f in files) > 16_000_000:
@@ -50,6 +51,7 @@ def reconcile(path: Path) -> dict:
     seen = set()
     balance = None
     month = detail[1][4][:7]
+    receipt_rows = {}
     for row in detail[1:]:
         if len(row) != 12 or not row[0] or row[0] in seen:
             raise ValueError("明细列错误或流水号重复")
@@ -72,6 +74,13 @@ def reconcile(path: Path) -> dict:
             if not all(key) or key in payments:
                 raise ValueError("收款关联键不唯一")
             payments[key] = (day, credit)
+            if receipts is not None:
+                receipt_rows[key] = {
+                    "token": sha256(row[0].encode()).hexdigest(),
+                    "date": day,
+                    "amountFen": credit,
+                    "time": row[4][11:19],
+                }
             daily[day] += credit
         elif row[10] == "交易分账" and debit and "服务费" in row[3] + row[11]:
             if not all(key):
@@ -90,6 +99,9 @@ def reconcile(path: Path) -> dict:
         counts["netFen"],
     ) != (int(n_in), fen(incoming), int(n_out), fen(outgoing), fen(net)):
         raise ValueError("汇总与明细不符")
+    if receipts is not None:
+        for key, info in receipt_rows.items():
+            receipts.append({**info, "feeFen": fees.get(key)})
     unmatched = [
         {"date": day, "amountFen": amount}
         for key, (day, amount) in payments.items()
