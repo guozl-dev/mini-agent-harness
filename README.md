@@ -236,3 +236,9 @@ python scripts/eval_retrieval.py
 ## License
 
 MIT © 2026 guozl-dev
+
+## 本机账单接口
+
+在仓库根目录用 Python 3.12 执行 `python -m scripts.serve_bills <第一份ZIP路径> <第二份ZIP路径>`。只绑定 127.0.0.1 的 6151 端口。每次 GET /harness/bills 都重新校验启动时指定的账单。客户端需发送 X-Workbench-Bills 值 1。重复月份、汇总不一致或损坏的文件会阻止整次展示。终端按 Ctrl+C 关闭。
+
+响应包含月度资金汇总、每日交易付款金额，以及未匹配分账服务费的收款日期和金额。可通过 Python 的 make_server 参数 notes 按月份加入本机说明。说明原文会展示给本机访问者，请勿写入敏感标识。服务不连接模型、不写账单数据库、不接受请求指定文件。仅适用于可信的单用户电脑，本机进程可以读取接口。真实文件、结果和经营说明均应保存在仓库之外。

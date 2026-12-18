@@ -71,7 +71,7 @@ def reconcile(path: Path) -> dict:
         if row[10] == "交易付款" and credit:
             if not all(key) or key in payments:
                 raise ValueError("收款关联键不唯一")
-            payments[key] = credit
+            payments[key] = (day, credit)
             daily[day] += credit
         elif row[10] == "交易分账" and debit and "服务费" in row[3] + row[11]:
             if not all(key):
@@ -90,16 +90,22 @@ def reconcile(path: Path) -> dict:
         counts["netFen"],
     ) != (int(n_in), fen(incoming), int(n_out), fen(outgoing), fen(net)):
         raise ValueError("汇总与明细不符")
+    unmatched = [
+        {"date": day, "amountFen": amount}
+        for key, (day, amount) in payments.items()
+        if key not in fees
+    ]
     return {
         "month": month,
         "rows": len(seen),
         **counts,
         "paymentCount": len(payments),
-        "paymentFen": sum(payments.values()),
+        "paymentFen": sum(amount for _, amount in payments.values()),
         "feeFen": sum(fees.values()),
         "matched": len(payments.keys() & fees.keys()),
         "unmatchedFeeGroups": len(fees.keys() - payments.keys()),
-        "unmatchedPaymentFen": sum(payments[k] for k in payments.keys() - fees.keys()),
+        "unmatchedPaymentFen": sum(item["amountFen"] for item in unmatched),
+        "unmatchedPayments": unmatched,
         "dailyPaymentFen": dict(sorted(daily.items())),
     }
 
