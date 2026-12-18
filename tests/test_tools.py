@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from threading import Event
 
 import pytest
 
@@ -97,3 +98,25 @@ def test_duplicate_registration_is_rejected() -> None:
 
     with pytest.raises(ValueError):
         registry.register(_spec(), lambda: "two")
+
+
+def test_timeout_returns_while_worker_is_blocked_and_bounds_workers() -> None:
+    release = Event()
+    registry = ToolRegistry(timeout_s=0.03)
+    for i in range(9):
+        registry.register(_spec(str(i)), lambda: str(release.wait(3)))
+    call = ToolCall(id="blocked", name="8")
+    try:
+        for i in range(8):
+            pending = ToolCall(id="blocked", name=str(i))
+            assert registry.execute(pending).error.startswith("timeout")
+            assert registry.execute(pending).error == "previous_tool_still_running"
+        assert registry.execute(call).error == "tool_capacity_exhausted"
+    finally:
+        release.set()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if registry.execute(call).ok:
+            return
+        time.sleep(0.01)
+    pytest.fail("worker capacity was not released")

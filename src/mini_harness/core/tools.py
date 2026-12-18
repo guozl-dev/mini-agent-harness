@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
+from threading import BoundedSemaphore
 from typing import Any
 
 from ..llm.types import ToolCall, ToolSpec
@@ -32,6 +33,8 @@ class ToolRegistry:
     def __init__(self, *, timeout_s: float = 5.0, guard: Guard | None = None) -> None:
         self.timeout_s = timeout_s
         self.guard = guard
+        self._timeouts: dict[str, Future[str]] = {}
+        self._slots = BoundedSemaphore(8)
         self._tools: dict[str, tuple[ToolSpec, ToolFn, bool, bool]] = {}
 
     def register(
@@ -74,16 +77,30 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001 - surfaced as observation
                 return self._fail(call, f"guard_rejected: {exc}", started)
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        previous = self._timeouts.get(call.name)
+        if previous is not None and not previous.done():
+            return self._fail(call, "previous_tool_still_running", started)
+        if not self._slots.acquire(blocking=False):
+            return self._fail(call, "tool_capacity_exhausted", started)
+        try:
+            pool = ThreadPoolExecutor(max_workers=1)
             future = pool.submit(fn, **call.arguments)
-            try:
-                output = future.result(timeout=self.timeout_s)
-            except FutureTimeout:
-                return self._fail(call, f"timeout after {self.timeout_s}s", started)
-            except TypeError as exc:
-                return self._fail(call, f"bad_arguments: {exc}", started)
-            except Exception as exc:  # noqa: BLE001 - surfaced as observation
-                return self._fail(call, f"{type(exc).__name__}: {exc}", started)
+        except Exception as exc:
+            self._slots.release()
+            return self._fail(call, f"{type(exc).__name__}: {exc}", started)
+        future.add_done_callback(lambda _: self._slots.release())
+        try:
+            output = future.result(timeout=self.timeout_s)
+        except FutureTimeout:
+            self._timeouts[call.name] = future
+            return self._fail(call, f"timeout after {self.timeout_s}s", started)
+        except TypeError as exc:
+            return self._fail(call, f"bad_arguments: {exc}", started)
+        except Exception as exc:
+            return self._fail(call, f"{type(exc).__name__}: {exc}", started)
+        finally:
+            # Context-manager shutdown would block until the timed-out tool finishes.
+            pool.shutdown(wait=False, cancel_futures=True)
 
         return ToolObservation(
             name=call.name,
