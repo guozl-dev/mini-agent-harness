@@ -1,0 +1,11 @@
+{
+  "record": {
+    "shopId": 1, "id": 8, "sourceUpdatedAt": "2026-12-01T00:00:00Z",
+    "requestedFen": 800, "sourceStage": "IN_REVIEW", "linkStatus": "LINKED", "linkedOrderId": 6, "linkedOrderLineRefId": 7, "conflictCount": 1
+  },
+  "conflicts": [{
+    "id": 17, "caseId": 8, "reason": "EQUAL_SOURCE_CONFLICT",
+    "acceptedSourceUpdatedAt": "2026-12-01T00:00:00Z",
+    "incomingSourceStage": "IN_REVIEW", "incomingRequestedFen": 801
+  }]
+}
