@@ -104,3 +104,53 @@ def test_peer_only():
     ]
     values = list(edge.parse([dict(path="/im", rows=rows)]).values())
     assert values == [["示例", "摘要", "12:30"], ["示例", "对方消息", "收到的内容"]]
+
+
+def chat_screen():
+    title = Element("node", text="消息")
+    tab = Element("node", {"text": "我的", "resource-id": "app:id/tab_title"})
+    view = Element(
+        "node",
+        {"class": "android.widget.ScrollView", "scrollable": "true", "bounds": "[0,100][700,1500]"},
+    )
+    for name in ("通知消息", "小甲"):
+        group = SubElement(view, "node", text="12-18", bounds="[0,100][700,300]")
+        for y, v in [(120, name), (180, "示例摘要")]:
+            SubElement(
+                group,
+                "node",
+                {"class": "android.view.View", "text": v, "bounds": f"[60,{y}][200,{y + 40}]"},
+            )
+    return [title, tab, view]
+
+
+def test_messages_no_chat_entry(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(phone, "screen", chat_screen)
+    monkeypatch.setattr(phone, "adb", lambda *args: calls.append(args))
+    monkeypatch.setattr(phone.time, "sleep", lambda _: None)
+    box = edge.Inbox(tmp_path / "db")
+    box.batch(True)
+    assert len(calls) == 1 and calls[0][2] == "swipe"
+    assert box.handle("sync_inbox")["entries"] == [
+        {"kind": "消息", "fields": ["小甲", "示例摘要", "12-18"]}
+    ]
+    assert len(phone.read_phone(box.stop)[1]) == 1
+    assert len(calls) == 1
+    box.stop.set()
+    box.batch(True)
+    assert len(calls) == 1
+
+
+def test_overlap_and_disconnect(tmp_path, monkeypatch):
+    def pages(*args):
+        row = ("订单", "123", ["123", "示例", "商品", "1", "待付款"])
+        yield 1, [row]
+        yield 2, [row]
+        raise ValueError("手机断开")
+
+    monkeypatch.setattr(phone, "paginate", pages)
+    box = edge.Inbox(tmp_path / "db")
+    box.batch(False)
+    assert "手机断开" in box.status
+    assert len(box.handle("sync_inbox")["entries"]) == 1

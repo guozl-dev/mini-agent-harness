@@ -91,7 +91,10 @@ def detail(nodes, card):
 
 
 def read_phone(cancel=None, previous=None):
-    initial = cards(screen())
+    nodes = screen()
+    if cancel is not None and any(value(n) == "消息" for n in nodes[:21]):
+        return None, list(chat_rows(viewport(nodes, True)))
+    initial = cards(nodes)
     if previous == initial:
         return initial, []
     records = []
@@ -102,9 +105,132 @@ def read_phone(cancel=None, previous=None):
             raise ValueError("手机列表已变化，请保持页面不动后重新读取")
         if cancel and cancel.is_set():
             break
-        adb("shell", "input", "tap", str(card[-2]), str(card[-1]))
-        time.sleep(0.6)
-        records.append(detail(screen(), card))
-        adb("shell", "input", "keyevent", "4")
-        time.sleep(0.5)
+        records.append(open_detail(card))
     return initial, records
+
+
+def bounds(n):
+    points = [int(v) for v in re.findall(r"-?\d+", n.get("bounds", ""))]
+    if len(points) != 4 or min(points) < 0:
+        raise ValueError("手机控件位置不完整，已停止")
+    return points
+
+
+def viewport(nodes, chats):
+    if chats:
+        if not any(value(n) == "消息" for n in nodes[:21]) or not any(
+            value(n) == "我的" and n.get("resource-id", "").endswith("tab_title") for n in nodes
+        ):
+            raise ValueError("请打开闲鱼底部「消息」会话列表")
+    else:
+        cards(nodes)
+    views = [
+        n
+        for n in nodes
+        if n.get("class") == "android.widget.ScrollView" and n.get("scrollable") == "true"
+    ]
+    if len(views) != 1:
+        raise ValueError("没有唯一可滚动的闲鱼列表")
+    return views[0]
+
+
+def chat_rows(view):
+    import json
+
+    for item in view:
+        stamp = value(item)
+        if not re.fullmatch(
+            r"(?:\d{1,4}[-/:月日]\d{1,2}(?:[-/]\d{1,2})?|昨天|前天|刚刚|星期[一二三四五六日]|\d+分钟前|\d+小时前)",
+            stamp,
+        ):
+            continue
+        # Nickname and preview are vertically aligned. Ignore avatar badges.
+        parts = [
+            (bounds(k), value(k))
+            for k in item
+            if k.get("class") == "android.view.View" and value(k)
+        ]
+        pairs = [
+            (a, b) for (p, a) in parts for (q, b) in parts if abs(p[0] - q[0]) <= 3 and p[3] <= q[1]
+        ]
+        if len(pairs) != 1:
+            continue
+        name, body = pairs[0]
+        if name in {
+            "通知消息",
+            "互动消息",
+            "系统消息",
+            "闲鱼小助手",
+            "闲鱼客服",
+            "闲鱼管家",
+            "服务通知",
+            "交易消息",
+            "闲鱼官方",
+            "闲鱼小法庭",
+        }:
+            continue
+        fields = [name, body, stamp]
+        yield "消息", json.dumps(fields), fields
+
+
+def page_key(view):
+    return tuple((c.get("bounds"), tuple(value(n) for n in c.iter())) for c in view)
+
+
+def paginate(chats, cancel, pages=5):
+    nodes = screen()
+    seen = set()
+    for index in range(pages):
+        if cancel.is_set():
+            return
+        view = viewport(nodes, chats)
+        key = page_key(view)
+        if key in seen:
+            return
+        seen.add(key)
+        if chats:
+            yield index + 1, list(chat_rows(view))
+        else:
+            initial = cards(nodes)
+            for pos, card in enumerate(initial):
+                if cancel.is_set():
+                    return
+                if pos:
+                    nodes = screen()
+                if cards(nodes) != initial:
+                    raise ValueError("列表已变化，请重新开始")
+                if cancel.is_set():
+                    return
+                yield index + 1, [open_detail(card)]
+        if index + 1 == pages or cancel.is_set():
+            return
+        if not chats:
+            nodes = screen()
+            view = viewport(nodes, False)
+            if cards(nodes) != initial:
+                raise ValueError("列表发生变化，已停止翻页")
+        x, y, r, b = bounds(view)
+        if b - y < 400 or cancel.is_set():
+            return
+        mid = str((x + r) // 2)
+        adb(
+            "shell",
+            "input",
+            "swipe",
+            mid,
+            str(int(y + 0.8 * (b - y))),
+            mid,
+            str(int(y + 0.27 * (b - y))),
+            "740",
+        )
+        time.sleep(0.7)
+        nodes = screen()
+
+
+def open_detail(card):
+    adb("shell", "input", "tap", str(card[-2]), str(card[-1]))
+    time.sleep(0.6)
+    record = detail(screen(), card)
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(0.5)
+    return record

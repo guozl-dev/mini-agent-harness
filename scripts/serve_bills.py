@@ -112,6 +112,8 @@ def make_server(
                 from examples.shop import dispatch
 
                 if inbox and data.get("action") in (
+                    "sync_orders_pages",
+                    "sync_chat_pages",
                     "sync_both",
                     "sync_phone",
                     "sync_scan",

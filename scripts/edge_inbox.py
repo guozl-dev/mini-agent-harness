@@ -141,6 +141,7 @@ class Inbox:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.worker = None
+        self.paging = False
         self.phone = False
         self.previous = None
         self.status = "尚未读取"
@@ -161,30 +162,68 @@ class Inbox:
                     self.status = time.strftime("%H:%M:%S") + " 手机列表无变化"
                     return
                 for kind, key, fields in sales:
-                    if (kind, key) in records:
+                    if kind == "订单" and (kind, key) in records:
                         raise ValueError("订单号重复，请核对页面")
                     records[kind, key] = fields
             else:
                 records = parse(read_pages())
             if not records:
                 raise ValueError("未识别到记录，请让 Edge 显示闲鱼卖家订单、本人商品或消息列表")
-            with closing(sqlite3.connect(self.path)) as db, db:
-                db.execute("""CREATE TABLE IF NOT EXISTS inbox (
-                    kind TEXT, ref TEXT, payload TEXT, updated INTEGER, PRIMARY KEY(kind,ref))""")
-                changed = db.total_changes
-                db.executemany(
-                    """INSERT INTO inbox VALUES(?,?,?,?)
-                    ON CONFLICT(kind,ref) DO UPDATE SET payload=excluded.payload,
-                    updated=excluded.updated
-                    WHERE inbox.payload<>excluded.payload""",
-                    [(k, r, json.dumps(v), time.time_ns()) for (k, r), v in records.items()],
-                )
-                count = db.total_changes - changed
+            count = self.save(records)
             if phone:
                 self.previous = current
             self.status = (
                 time.strftime("%H:%M:%S") + f"  读取 {len(records)} 条，新增或更新 {count} 条"
             )
+        finally:
+            self.lock.release()
+
+    def save(self, records):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS inbox (
+                kind TEXT, ref TEXT, payload TEXT, updated INTEGER, PRIMARY KEY(kind,ref))""")
+            changed = db.total_changes
+            db.executemany(
+                """INSERT INTO inbox VALUES(?,?,?,?)
+                ON CONFLICT(kind,ref) DO UPDATE SET payload=excluded.payload,
+                updated=excluded.updated
+                WHERE inbox.payload<>excluded.payload""",
+                [(k, r, json.dumps(v), time.time_ns()) for (k, r), v in records.items()],
+            )
+            count = db.total_changes - changed
+        return count
+
+    def batch(self, chats, pages=5):
+        from scripts.phone_sales import paginate
+
+        if not self.lock.acquire(False):
+            self.status = "其他读取尚未结束"
+            return
+        seen = {}
+        count = page = 0
+        try:
+            for page, rows in paginate(chats, self.stop, pages):
+                fresh = {}
+                for kind, key, fields in rows:
+                    if (kind, key) in seen and seen[kind, key] != fields:
+                        raise ValueError("同一单号内容冲突，已停止")
+                    fresh[kind, key] = fields
+                if fresh:
+                    count += self.save(fresh)
+                    seen.update(fresh)
+                self.status = f"第 {page} 屏 · 去重后 {len(seen)} 条 · 新增或更新 {count} 条"
+            reason = (
+                "已停止"
+                if self.stop.is_set()
+                else "达到本批上限"
+                if page == pages
+                else "列表不再移动"
+            )
+            self.status = f"{reason} · {page} 屏 · 去重后 {len(seen)} 条 · 新增或更新 {count} 条"
+        except ValueError as exc:
+            self.status = f"{exc} · 已保留 {len(seen)} 条"
+        except Exception:
+            self.status = f"读取中断，已保留 {len(seen)} 条"
         finally:
             self.lock.release()
 
@@ -205,10 +244,21 @@ class Inbox:
             self.stop.wait(60)
 
     def handle(self, action):
-        if action in ("sync_scan", "sync_phone"):
+        if action in ("sync_orders_pages", "sync_chat_pages"):
+            if self.worker and self.worker.is_alive():
+                raise ValueError("请先停止当前同步")
+            self.stop.clear()
+            self.paging = True
+            self.status = "正在识别手机列表…"
+            self.worker = threading.Thread(
+                target=self.batch, args=(action == "sync_chat_pages",), daemon=True
+            )
+            self.worker.start()
+        elif action in ("sync_scan", "sync_phone"):
             self.collect(action == "sync_phone")
         elif action in ("sync_start", "sync_both"):
             if not self.worker or not self.worker.is_alive():
+                self.paging = False
                 self.phone = action == "sync_both"
                 self.stop.clear()
                 self.worker = threading.Thread(target=self.poll, daemon=True)
@@ -234,5 +284,6 @@ class Inbox:
             "text": out.getvalue(),
             "status": self.status,
             "phone": self.phone,
+            "paging": self.paging and bool(self.worker and self.worker.is_alive()),
             "running": bool(self.worker and self.worker.is_alive() and not self.stop.is_set()),
         }
