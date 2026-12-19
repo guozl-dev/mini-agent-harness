@@ -67,3 +67,22 @@ def test_planner_failure_falls_back_to_raw_query() -> None:
     results = retriever.retrieve("断点续跑", k=1)
 
     assert [doc.id for doc in results] == ["d2"]
+
+
+def test_invalid_plan_fields_fall_back_without_character_queries() -> None:
+    for value in (None, 42, "退款", {"退款": True}):
+        raw = json.dumps({"sub_queries": value, "keywords": value})
+        plan = parse_plan(raw, "退货入库")
+        assert plan.sub_queries == ["退货入库"]
+        assert plan.keywords == []
+
+
+def test_duplicate_queries_do_not_crowd_out_after_sales_evidence() -> None:
+    docs = [Document("stock", "退货入库"), Document("order", "订单金额")]
+    raw = json.dumps({
+        "sub_queries": [" 订单金额 ", "订单金额", "订单金额", "退货入库"],
+        "keywords": [" 金额 ", "金额", None],
+    })
+    assert parse_plan(raw, "复核").keywords == ["金额"]
+    results = PlannedRetriever(docs, lambda _: raw).retrieve("复核")
+    assert {doc.id for doc in results} == {"stock", "order"}

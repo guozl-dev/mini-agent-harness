@@ -1,6 +1,6 @@
 [project]
 name = "mini-agent-harness"
-version = "0.1.0"
+version = "0.2.0"
 description = "A minimal, auditable agent harness: loop control, state persistence, context budgeting, tool governance, layered memory and planning-based retrieval."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -41,6 +41,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = [".", "src"]
 addopts = "-q"
 
 [tool.coverage.run]

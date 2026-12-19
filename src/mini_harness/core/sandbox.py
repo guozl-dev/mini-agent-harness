@@ -56,12 +56,15 @@ class SandboxRunner:
         if not self.project_dir.is_dir():
             raise FileNotFoundError(self.project_dir)
 
-        workdir = Path(tempfile.mkdtemp(prefix="harness-sandbox-"))
+        with tempfile.TemporaryDirectory(prefix="harness-sandbox-") as directory:
+            return self._run_copy(Path(directory))
+
+    def _run_copy(self, workdir: Path) -> SuiteResult:
         target = workdir / "project"
         shutil.copytree(
             self.project_dir,
             target,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache"),
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache", ".venv", ".git"),
         )
         report = workdir / "report.xml"
         env = os.environ.copy()

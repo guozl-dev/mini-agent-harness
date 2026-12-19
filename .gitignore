@@ -16,3 +16,6 @@ htmlcov/
 *.sqlite3
 .idea/
 .vscode/
+*.sqlite3-*
+*.sqlite-*
+*.backups/

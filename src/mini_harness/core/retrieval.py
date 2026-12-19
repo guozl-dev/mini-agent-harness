@@ -42,8 +42,14 @@ def parse_plan(raw: str, fallback_query: str) -> RetrievalPlan:
         return RetrievalPlan([fallback_query], [])
     if not isinstance(payload, dict):
         return RetrievalPlan([fallback_query], [])
-    sub_queries = [q for q in payload.get("sub_queries", []) if isinstance(q, str) and q.strip()]
-    keywords = [k for k in payload.get("keywords", []) if isinstance(k, str) and k.strip()]
+
+    def unique_strings(value: object) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        return list(dict.fromkeys(v.strip() for v in value if isinstance(v, str) and v.strip()))
+
+    sub_queries = unique_strings(payload.get("sub_queries"))
+    keywords = unique_strings(payload.get("keywords"))
     return RetrievalPlan(sub_queries or [fallback_query], keywords)
 
 

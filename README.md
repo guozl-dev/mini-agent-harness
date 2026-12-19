@@ -1,8 +1,26 @@
 # mini-agent-harness
 
+[0.2.0 运行与评测指南](docs/release-0.2.md) · [调用链报告](docs/tracing.md) · [合成数据演示](docs/shop-demo.mp4)
+
 一个**可审计、可恢复、可控**的轻量 Agent 运行时（Harness），从零实现，不依赖 LangChain / LangGraph 等编排框架。
 
 > 目标：让 Agent 的四个核心问题都有明确答案——**loop 怎么转、状态放哪、上下文怎么裁、工具边界画在哪**。
+
+## 支付宝月账单本地核对
+
+运行 `python -m examples.alipay_reconcile month-a.zip month-b.zip`，直接读取每月含一份 GB18030 明细和一份汇总的 ZIP。按原始顺序逐笔校验余额，按月核对收入、支出和净额。同月内按业务流水号和商户订单号组合关联交易付款与标注服务费的交易分账。输出仅含汇总和每日入账金额，单位为分。请在本机保管输出，不要提交账单或结果。仅支持示例表头及正序流水，未匹配项需人工复核。
+
+资金流水无法直接推算订单数、销售额或利润，因此不自动转换为订单日报。
+
+## 经营日报
+
+[试跑经营日报和工作台联调](examples/daily_report/README.md)。本地计算订单数、非取消订单金额及环比。模型只提供可选的核查建议。
+
+## 售后复核演示
+
+[运行 30 个合成案例或导入工作台冲突详情](examples/after_sales_review/README.md)。规则判断异常，规划检索补充 SOP 条款与处理建议，全程离线、只读。
+
+工具超时后运行循环会收到失败结果，后台线程可能继续执行。每个注册表最多保留 8 个并发任务，同名工具超时未结束期间拒绝再次调用。对外写入仍需业务幂等键和结果核对，超时不代表操作已撤销。
 
 ## 状态
 
@@ -12,7 +30,7 @@
 | Phase 1 | Harness 内核：任务循环状态机、SQLite 状态持久化、上下文预算裁剪、工具 allowlist | ✅ 已完成 |
 | Phase 2 | AI 自闭环：pytest 沙箱 → 机器可读反馈 → 改码 → 重跑直到全绿（可演示） | ✅ 已完成 |
 | Phase 3 | 分层记忆：工作/情景/长期 + 离线巩固 + 遗忘与污染防护 | ✅ 已完成 |
-| Phase 4 | 规划式召回（超越向量 top-k）+ 工程纪律（e2e/mock/覆盖率门槛/CI 门禁）+ v0.1.0 | ✅ 已完成 |
+| Phase 4 | 规划式召回（与单次文本检索比较）+ 工程纪律（e2e/mock/覆盖率门槛/CI 门禁）+ v0.1.0 | ✅ 已完成 |
 | Phase 5 | MCP 工具接入：stdio 服务器挂载、工具命名空间、白名单、失败隔离 | ✅ 已完成 |
 
 ## 设计取舍（为什么不用现成框架）
@@ -29,7 +47,7 @@
 
 ```bash
 uv venv && uv pip install -e ".[dev]"   # 或 python -m venv .venv && pip install -e ".[dev]"
-python -m pytest                        # 期望 57 passed
+python -m pytest                        # 执行全量回归
 
 python scripts/demo_repair.py           # 自闭环修复演示（零成本，可直接录屏）
 python scripts/demo_self_repair.py      # 给本仓库注入 bug，再让 harness 修好它
@@ -166,7 +184,7 @@ python scripts/demo_self_repair.py --provider env   # 真模型来修
 injected bug: src/mini_harness/core/evaluation.py (hit_rate denominator off by one)
 status     : finished
 attempt 1: failed=0 changed=['src/mini_harness/core/evaluation.py']
-final      : passed=57 failed=0
+final      : passed=<实际通过数> failed=0
 restored   : True
 ```
 
@@ -220,3 +238,21 @@ python scripts/eval_retrieval.py
 ## License
 
 MIT © 2026 guozl-dev
+
+## 本机账单接口
+
+在仓库根目录用 Python 3.12 执行 `python -m scripts.serve_bills <第一份ZIP路径> <第二份ZIP路径>`。只绑定 127.0.0.1 的 6151 端口。每次 GET /harness/bills 都重新校验启动时指定的账单。客户端需发送 X-Workbench-Bills 值 1。重复月份、汇总不一致或损坏的文件会阻止整次展示。终端按 Ctrl+C 关闭。
+
+响应包含月度资金汇总、每日交易付款金额，以及未匹配分账服务费的收款日期和金额。可通过 Python 的 make_server 参数 notes 按月份加入本机说明。说明原文会展示给本机访问者，请勿写入敏感标识。服务不连接模型、不写账单数据库、不接受请求指定文件。仅适用于可信的单用户电脑，本机进程可以读取接口。真实文件、结果和经营说明均应保存在仓库之外。
+
+## 单机业务工具
+
+安装项目依赖后，在项目根目录运行以下命令。将占位路径替换为本机仓库以外的路径。
+
+```powershell
+python -m scripts.serve_bills --database "$env:LOCALAPPDATA\XianyuDesk\shop.sqlite3" <月账单ZIP路径>
+```
+
+仅指定数据库时启用 POST /harness/shop，使用本机工作台 5175 端口的同源代理。数据库中保存客户、商品、订单、处理记录及交付文件。它是未加密的本机 SQLite 文件，请使用受信任的单用户电脑，在关闭服务后备份到受保护的位置。接口不提供多用户认证，不可暴露到公网。账单输入只读，关联订单时保存流水标记，不存付款账号。未启用业务库时仍可单独运行账单接口。
+
+助手在本机解析中文指令，使用 ToolRegistry 查询本地业务数据或返回待确认的草稿。示例包括“查看任务”“查询客户”“查询订单 客户名”“创建订单 客户名 商品名 99”。不调用外部模型，不直接修改记录。订单提交时比对数据版本，重复使用收款或重复平台单号会回滚整次写入。交付与售后状态仅表示人工登记，程序不会向平台发消息。
