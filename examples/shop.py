@@ -162,8 +162,17 @@ def mutate(db, action, data, receipts):
         )
         token = field(data, "receipt", 80, True)
         check(
-            any(r["token"] == token and r["amountFen"] == order["price"] for r in receipts),
-            "收款金额不符或流水不存在",
+            any(
+                r["token"] == token
+                and r["amountFen"] == order["price"]
+                and (
+                    not order["reference"]
+                    or not r.get("reference")
+                    or r["reference"] == order["reference"]
+                )
+                for r in receipts
+            ),
+            "收款金额或平台单号不符，或流水不存在",
         )
         db.execute("UPDATE orders SET receipt=? WHERE id=?", (token, key))
         event(db, key, order["stage"], "补关联收款，未重复计入收入")
@@ -187,8 +196,17 @@ def mutate(db, action, data, receipts):
         token = field(data, "receipt", 80)
         if token:
             check(
-                any(r["token"] == token and r["amountFen"] == order["price"] for r in receipts),
-                "收款金额不符或流水不存在",
+                any(
+                    r["token"] == token
+                    and r["amountFen"] == order["price"]
+                    and (
+                        not order["reference"]
+                        or not r.get("reference")
+                        or r["reference"] == order["reference"]
+                    )
+                    for r in receipts
+                ),
+                "收款金额或平台单号不符，或流水不存在",
             )
             db.execute("UPDATE orders SET receipt=? WHERE id=?", (token, key))
             note = "关联账单收款 " + note

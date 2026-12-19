@@ -1,5 +1,9 @@
 # mini-agent-harness
 
+[1.0.0 正式版说明](RELEASE.md) · [配套项目使用说明](https://github.com/guozl-dev/mini-agent-harness/blob/v1.0.0/docs/release-0.2.md)
+
+Windows 本机运行。默认使用快速扫描，只读当前列表。补查单号时才需要打开订单详情。客服和虚拟交付仅在用户确认后尝试发送。
+
 [0.2.0 运行与评测指南](docs/release-0.2.md) · [调用链报告](docs/tracing.md) · [合成数据演示](docs/shop-demo.mp4)
 
 一个**可审计、可恢复、可控**的轻量 Agent 运行时（Harness），从零实现，不依赖 LangChain / LangGraph 等编排框架。

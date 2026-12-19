@@ -14,7 +14,7 @@ from pathlib import Path
 from examples.shop_sync import HEADER
 
 
-def read_pages():
+def read_pages(history=False):
     try:
         output = subprocess.check_output(
             [
@@ -23,9 +23,9 @@ def read_pages():
                 "-NonInteractive",
                 "-File",
                 str(Path(__file__).with_name("read_goofish.ps1")),
-                "-Batch",
+                "-History" if history else "-Batch",
             ],
-            timeout=25,
+            timeout=45 if history else 25,
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -57,7 +57,7 @@ def products(rows):
         )
 
 
-def messages(rows):
+def messages(rows, history=False):
     active = []
     starts = [i for i, r in enumerate(rows) if "conversation-item--" in r["c"]]
     for i, j in zip(starts, starts[1:] + [len(rows)], strict=False):
@@ -98,12 +98,13 @@ def messages(rows):
         return
     # On the inspected layout the peer avatar precedes the message body.
     # Own replies put the avatar last. Skip ambiguous layouts.
+    occurrences = {}
     items = [i for i, r in enumerate(rows) if "ant-list-item" in r["c"].split()]
     for i, j in zip(items, items[1:] + [len(rows)], strict=False):
         group = rows[i + 1 : j]
         avatars = [k for k, r in enumerate(group) if r["c"].startswith("avatar--")]
         bodies = [k for k, r in enumerate(group) if "message-content--" in r["c"]]
-        if len(avatars) != 1 or len(bodies) != 1 or avatars[0] >= bodies[0]:
+        if len(avatars) != 1 or len(bodies) != 1 or (not history and avatars[0] >= bodies[0]):
             continue
         texts = []
         for r in group[bodies[0] + 1 :]:
@@ -112,8 +113,16 @@ def messages(rows):
             if r["v"].strip():
                 texts.append(r["v"].strip())
         if texts:
-            fields = [active[0], "对方消息", " ".join(texts)]
-            yield "消息", json.dumps(fields), fields
+            fields = [
+                active[0],
+                "对方消息" if avatars[0] < bodies[0] else "我的回复",
+                " ".join(texts),
+            ]
+            key = json.dumps(fields)
+            occurrences[key] = occurrences.get(key, 0) + 1
+            if occurrences[key] > 1:
+                key += f"#{occurrences[key]}"
+            yield "消息", key, fields
 
 
 def parse(pages):
@@ -243,15 +252,45 @@ class Inbox:
             self.status = " · ".join(reports)
             self.stop.wait(60)
 
+    def lookup(self, fields):
+        from scripts.phone_sales import lookup
+
+        if not self.lock.acquire(False):
+            raise ValueError("请等待当前扫描结束")
+        try:
+            kind, key, data = lookup(fields)
+            self.save({(kind, key): data})
+            self.status = "已补查一笔，单号已存到订单列表"
+        finally:
+            self.lock.release()
+        return self.handle("sync_inbox")
+
     def handle(self, action):
-        if action in ("sync_orders_pages", "sync_chat_pages"):
+        if action == "sync_history":
+            pages = read_pages(history=True)
+            if len(pages) != 1 or pages[0]["path"] != "/im":
+                raise ValueError("请只打开一个已选中会话的闲鱼 Edge 消息页")
+            records = {}
+            for kind, key, fields in messages(pages[0]["rows"], history=True):
+                if fields[1] in ("我的回复", "对方消息"):
+                    records[kind, key] = fields
+            if not records:
+                raise ValueError("未识别到正文，请检查 Edge 已打开的会话")
+            changed = self.save(records)
+            self.status = f"已打开会话 · 可识别正文 {len(records)} 条，新增 {changed} 条"
+        elif action in ("sync_orders_pages", "sync_chat_pages", "sync_all_orders", "sync_fast"):
             if self.worker and self.worker.is_alive():
                 raise ValueError("请先停止当前同步")
             self.stop.clear()
             self.paging = True
             self.status = "正在识别手机列表…"
             self.worker = threading.Thread(
-                target=self.batch, args=(action == "sync_chat_pages",), daemon=True
+                target=self.batch,
+                args=(
+                    "fast" if action == "sync_fast" else action == "sync_chat_pages",
+                    500 if action in ("sync_fast", "sync_all_orders") else 5,
+                ),
+                daemon=True,
             )
             self.worker.start()
         elif action in ("sync_scan", "sync_phone"):

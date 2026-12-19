@@ -77,7 +77,9 @@ def detail(nodes, card):
     if len(candidates) != 1:
         raise ValueError("未识别订单详情，已停止，请手动返回列表")
     parts = candidates[0]
-    if "订单编号" not in parts or title not in parts or money not in parts:
+    shortened = parts[0].removesuffix("...").rstrip("…") if parts else ""
+    same_title = title in parts or (len(shortened) >= 12 and shortened in title)
+    if "订单编号" not in parts or not same_title or money not in parts:
         raise ValueError("详情与卡片不符，已停止，请手动返回列表")
     number = parts[parts.index("订单编号") + 1 :][:1]
     if not number or not re.fullmatch(r"\d{10,32}", number[0]):
@@ -97,6 +99,8 @@ def read_phone(cancel=None, previous=None):
     initial = cards(nodes)
     if previous == initial:
         return initial, []
+    if cancel is not None:
+        return initial, [summary(card) for card in initial]
     records = []
     for index, card in enumerate(initial):
         if cancel and cancel.is_set():
@@ -177,7 +181,24 @@ def page_key(view):
     return tuple((c.get("bounds"), tuple(value(n) for n in c.iter())) for c in view)
 
 
+def summary(card):
+    import json
+
+    buyer, title, price, state = card[:4]
+    fields = [buyer, title, price[1:], state]
+    return "速览", json.dumps(fields), fields
+
+
+def lookup(fields):
+    matches = [c for c in cards(screen()) if summary(c)[2] == fields]
+    if len(matches) != 1:
+        raise ValueError("请将目标订单滚动到手机当前屏，且只显示一条完全匹配的记录")
+    return open_detail(matches[0])
+
+
 def paginate(chats, cancel, pages=5):
+    fast = chats == "fast"
+    chats = chats is True
     nodes = screen()
     seen = set()
     for index in range(pages):
@@ -188,7 +209,9 @@ def paginate(chats, cancel, pages=5):
         if key in seen:
             return
         seen.add(key)
-        if chats:
+        if fast:
+            yield index + 1, [summary(c) for c in cards(nodes)]
+        elif chats:
             yield index + 1, list(chat_rows(view))
         else:
             initial = cards(nodes)
@@ -204,7 +227,7 @@ def paginate(chats, cancel, pages=5):
                 yield index + 1, [open_detail(card)]
         if index + 1 == pages or cancel.is_set():
             return
-        if not chats:
+        if not chats and not fast:
             nodes = screen()
             view = viewport(nodes, False)
             if cards(nodes) != initial:

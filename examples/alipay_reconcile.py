@@ -1,4 +1,4 @@
-"""Reconcile Alipay monthly exports locally. Never emit transaction identifiers."""
+"""Reconcile Alipay exports. Merchant references are for the local receipt view only."""
 
 import argparse
 import csv
@@ -75,7 +75,9 @@ def reconcile(path: Path, *, receipts: list | None = None) -> dict:
                 raise ValueError("收款关联键不唯一")
             payments[key] = (day, credit)
             if receipts is not None:
+                reference = re.fullmatch(r"T200P([0-9]{10,32})", row[2])
                 receipt_rows[key] = {
+                    **({"reference": reference[1]} if reference else {}),
                     "token": sha256(row[0].encode()).hexdigest(),
                     "date": day,
                     "amountFen": credit,

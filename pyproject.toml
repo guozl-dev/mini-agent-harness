@@ -1,6 +1,6 @@
 [project]
 name = "mini-agent-harness"
-version = "0.2.0"
+version = "1.0.0"
 description = "A minimal, auditable agent harness: loop control, state persistence, context budgeting, tool governance, layered memory and planning-based retrieval."
 readme = "README.md"
 requires-python = ">=3.11"

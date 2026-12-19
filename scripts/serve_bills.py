@@ -111,7 +111,20 @@ def make_server(
                     return self.reply(503, {"error": "账单不可用，请检查文件后重试"})
                 from examples.shop import dispatch
 
-                if inbox and data.get("action") in (
+                if data.get("action") == "sync_reply":
+                    from scripts.shop_service import reply
+
+                    result = reply(data.get("text"))
+                elif inbox and data.get("action") in ("sync_send", "sync_deliver"):
+                    from scripts.shop_service import send
+
+                    result = send(database, inbox, data)
+                elif inbox and data.get("action") == "sync_lookup":
+                    result = inbox.lookup(data.get("fields"))
+                elif inbox and data.get("action") in (
+                    "sync_fast",
+                    "sync_history",
+                    "sync_all_orders",
                     "sync_orders_pages",
                     "sync_chat_pages",
                     "sync_both",

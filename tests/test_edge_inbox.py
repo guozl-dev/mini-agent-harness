@@ -154,3 +154,47 @@ def test_overlap_and_disconnect(tmp_path, monkeypatch):
     box.batch(False)
     assert "手机断开" in box.status
     assert len(box.handle("sync_inbox")["entries"]) == 1
+
+
+def test_abbreviated_detail():
+    from xml.etree.ElementTree import Element
+
+    title = "测试脚本资料测试脚本资料"
+    node = Element("node", text=title + "\n¥8.00\n订单编号\n111111111111")
+    assert (
+        phone.detail([node], ("甲", title + "完整标题", "¥8.00", "交易成功"))[1] == "111111111111"
+    )
+    with pytest.raises(ValueError):
+        phone.detail([node], ("甲", title + "完整标题", "¥9.00", "交易成功"))
+
+
+def test_quick_mode_never_opens_detail(monkeypatch, tmp_path):
+    view = Element(
+        "node",
+        {"class": "android.widget.ScrollView", "scrollable": "true", "bounds": "[0,100][700,1500]"},
+    )
+    item = card()
+    view.append(item)
+    nodes = [
+        Element("node", {"class": "android.widget.EditText", "text": "搜索卖出的宝贝"}),
+        view,
+        item,
+    ]
+    monkeypatch.setattr(phone, "screen", lambda: nodes)
+    calls = []
+    monkeypatch.setattr(phone, "adb", lambda *args: calls.append(args))
+    monkeypatch.setattr(phone.time, "sleep", lambda _: None)
+    box = edge.Inbox(tmp_path / "db")
+    box.batch("fast")
+    assert [c[2] for c in calls] == ["swipe"]
+    data = box.handle("sync_inbox")
+    assert data["entries"][0]["kind"] == "速览"
+    assert len(data["text"].splitlines()) == 1
+    assert phone.read_phone(box.stop)[1][0][0] == "速览"
+    with pytest.raises(ValueError):
+        phone.lookup(["不匹配"])
+    assert len(calls) == 1
+    monkeypatch.setattr(
+        phone, "open_detail", lambda c: ("订单", "1", ["1", c[0], c[1], "8", "已付款"])
+    )
+    assert len(box.lookup(data["entries"][0]["fields"])["entries"]) == 2

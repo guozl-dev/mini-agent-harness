@@ -28,6 +28,7 @@ def test_monthly_reconciliation(tmp_path: Path, fault: str) -> None:
         detail = detail.replace("5.90", "5.80")
     if fault == "total":
         summary = summary.replace("4.70", "4.50")
+    detail = detail.replace(",b,c,", ",b,T200P0012345678901234567,")
     with ZipFile(path, "w") as archive:
         archive.writestr("summary.csv", summary.encode("gb18030"))
         archive.writestr("detail.csv", detail.encode("gb18030"))
@@ -35,6 +36,9 @@ def test_monthly_reconciliation(tmp_path: Path, fault: str) -> None:
         with pytest.raises(ValueError):
             reconcile(path)
         return
-    result = reconcile(path)
+    receipts = []
+    result = reconcile(path, receipts=receipts)
+    assert receipts[0]["reference"] == "0012345678901234567"
+    assert "0012345678901234567" not in str(result)
     assert result["matched"] == 1 and result["feeRows"] == 2
     assert result["feeFen"] == 30 and result["netFen"] == 470
