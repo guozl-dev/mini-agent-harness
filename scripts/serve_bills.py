@@ -14,6 +14,13 @@ ORIGINS = {"http://127.0.0.1:5175", "http://localhost:5175"}
 class BillsServer(HTTPServer):
     feed = None
 
+    inbox = None
+
+    def server_close(self):
+        if self.inbox:
+            self.inbox.stop.set()
+        super().server_close()
+
     def service_actions(self) -> None:
         if self.feed is not None:
             self.feed.poll()
@@ -31,6 +38,9 @@ def make_server(
     database: Path | None = None,
     orders_file: Path | None = None,
 ) -> HTTPServer:
+    from scripts.edge_inbox import Inbox
+
+    inbox = Inbox(database) if database else None
     paths = tuple(archives)
 
     class Handler(BaseHTTPRequestHandler):
@@ -101,7 +111,16 @@ def make_server(
                     return self.reply(503, {"error": "账单不可用，请检查文件后重试"})
                 from examples.shop import dispatch
 
-                if data.get("action") == "sync_edge":
+                if inbox and data.get("action") in (
+                    "sync_both",
+                    "sync_phone",
+                    "sync_scan",
+                    "sync_inbox",
+                    "sync_start",
+                    "sync_stop",
+                ):
+                    result = inbox.handle(data["action"])
+                elif data.get("action") == "sync_edge":
                     from scripts.edge_order import read_edge
 
                     result = read_edge()
@@ -152,6 +171,7 @@ def make_server(
             raise ValueError("本机自动同步需要业务库和指定的 CSV 或 TSV")
         feed = LocalFeed(orders_file, database)
     server = BillsServer(("127.0.0.1", port), Handler)
+    server.inbox = inbox
     server.feed = feed
     return server
 

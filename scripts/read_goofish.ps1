@@ -1,3 +1,4 @@
+param([switch]$Batch)
 # Only inspect top-level Edge documents. Never return URLs or browser chrome.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -23,6 +24,39 @@ $matchesFound = @(foreach ($window in [System.Windows.Automation.AutomationEleme
         }
     } catch { continue }
 })
+if ($Batch) {
+    $pages = @(foreach ($entry in $matchesFound) {
+        $uri = [uri]$entry.Address
+        $path = $uri.AbsolutePath.TrimEnd('/')
+        if ($path -notin '/personal','/published','/im') { continue }
+        if ($path -eq '/personal' -and $uri.Query -match 'userId=') { continue }
+        $nodes = $entry.Page.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)
+        if ($nodes.Count -gt 5000) { continue }
+        $rows = @(foreach ($node in $nodes) {
+            $type = $node.Current.ControlType.ProgrammaticName.Substring(12)
+            if ($type -notin 'Text','Button','Hyperlink','ListItem','Image','Group') { continue }
+            $class = $node.Current.ClassName
+            $name = $node.Current.Name
+            $link = ''
+            $key = ''
+            if ($type -eq 'Hyperlink') {
+                try {
+                    $target = [uri](Get-DocumentAddress $node)
+                    if ($target.Host -in 'www.goofish.com','goofish.com') {
+                        $link = $target.AbsolutePath
+                        if ($target.Query -match '(?:\?|&)(?:orderId|id|itemId)=([0-9]+)') { $key = $Matches[1] }
+                    }
+                } catch {}
+            }
+            if ($name.Length -le 2000) { @{t=$type;v=$name;l=$link;k=$key;c=$class} }
+        })
+        if ((Get-DocumentAddress $entry.Page) -ceq $entry.Address) {
+            @{path=$path;rows=$rows}
+        }
+    })
+    ConvertTo-Json -InputObject $pages -Depth 6 -Compress
+    exit 0
+}
 if ($matchesFound.Count -ne 1) { exit 2 }
 $selected = $matchesFound[0]
 $text = [System.Windows.Automation.PropertyCondition]::new(

@@ -1,0 +1,238 @@
+"""Local Edge collection. Data stays separate from confirmed sales and stock."""
+
+import csv
+import io
+import json
+import re
+import sqlite3
+import subprocess
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+from examples.shop_sync import HEADER
+
+
+def read_pages():
+    try:
+        output = subprocess.check_output(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                str(Path(__file__).with_name("read_goofish.ps1")),
+                "-Batch",
+            ],
+            timeout=25,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return json.loads(output)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError("无法读取 Edge，请检查 Windows 无障碍服务及页面") from exc
+
+
+def products(rows):
+    if not any(r["v"] == "我卖出的" for r in rows):
+        return
+    for i, r in enumerate(rows):
+        if r["l"] != "/item" or not r["k"] or "feeds-item-wrap" not in r["c"]:
+            continue
+        text = r["v"].strip()
+        if not text or re.search("已售出|已下架|已卖出", text):
+            continue
+        price = re.search(r"[¥￥]\s*(\d+(?:\s*\.\s*\d{1,2})?)", text)
+        uncertain = i > 0 and "itemStatus" in rows[i - 1]["c"]
+        yield (
+            "商品",
+            r["k"],
+            [
+                r["k"],
+                text[: price.start()].strip() if price else text,
+                re.sub(r"\s", "", price[1]) if price else "",
+                "状态待核实" if uncertain else "在售候选",
+            ],
+        )
+
+
+def messages(rows):
+    active = []
+    starts = [i for i, r in enumerate(rows) if "conversation-item--" in r["c"]]
+    for i, j in zip(starts, starts[1:] + [len(rows)], strict=False):
+        values = []
+        for r in rows[i + 1 : j]:
+            if "chat-main" in r["c"] or "sidebar-item-wrap" in r["c"]:
+                break
+            if r["t"] == "Text" and r["v"].strip():
+                values.append(r["v"].strip())
+        if len(values) < 3 or values[0] in {
+            "系统消息",
+            "互动消息",
+            "闲鱼小助手",
+            "闲鱼管家",
+            "通知消息",
+            "交易消息",
+            "服务通知",
+            "闲鱼官方",
+            "闲鱼通知",
+            "活动消息",
+            "闲鱼客服",
+            "闲鱼福利社",
+            "平台通知",
+            "系统通知",
+            "闲鱼号外",
+            "闲鱼币",
+            "闲鱼社区",
+            "官方消息",
+            "闲鱼小法庭",
+        }:
+            continue
+        fields = [values[0], values[-2], values[-1]]
+        yield "消息", json.dumps(fields), fields
+        if "conversation-item-active--" in rows[i]["c"]:
+            active.append(values[0])
+
+    if len(active) != 1:
+        return
+    # On the inspected layout the peer avatar precedes the message body.
+    # Own replies put the avatar last. Skip ambiguous layouts.
+    items = [i for i, r in enumerate(rows) if "ant-list-item" in r["c"].split()]
+    for i, j in zip(items, items[1:] + [len(rows)], strict=False):
+        group = rows[i + 1 : j]
+        avatars = [k for k, r in enumerate(group) if r["c"].startswith("avatar--")]
+        bodies = [k for k, r in enumerate(group) if "message-content--" in r["c"]]
+        if len(avatars) != 1 or len(bodies) != 1 or avatars[0] >= bodies[0]:
+            continue
+        texts = []
+        for r in group[bodies[0] + 1 :]:
+            if r["t"] != "Text":
+                break
+            if r["v"].strip():
+                texts.append(r["v"].strip())
+        if texts:
+            fields = [active[0], "对方消息", " ".join(texts)]
+            yield "消息", json.dumps(fields), fields
+
+
+def parse(pages):
+    records = {}
+    for page in pages:
+        rows = page["rows"]
+        if any(r["v"] in {"请先登录", "安全验证", "扫码登录", "滑块验证"} for r in rows):
+            raise ValueError("请手动完成登录或验证后再读取")
+        parser = {
+            "/personal": products,
+            "/published": products,
+            "/im": messages,
+        }.get(page["path"])
+        if parser:
+            for kind, key, fields in parser(rows):
+                if (kind, key) in records and records[kind, key] != fields:
+                    raise ValueError("同一记录出现不同内容，请关闭重复页面后重试")
+                records[kind, key] = fields
+    return records
+
+
+class Inbox:
+    def __init__(self, database):
+        self.path = database.with_name(database.name + ".edge.sqlite3")
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.worker = None
+        self.phone = False
+        self.previous = None
+        self.status = "尚未读取"
+
+    def collect(self, phone=False):
+        if not self.lock.acquire(False):
+            raise ValueError("正在读取，请稍后刷新")
+        try:
+            if phone:
+                from scripts.phone_sales import read_phone
+
+                records = {}
+                automatic = threading.current_thread() is self.worker
+                current, sales = read_phone(
+                    self.stop if automatic else None, self.previous if automatic else None
+                )
+                if automatic and (self.stop.is_set() or not sales):
+                    self.status = time.strftime("%H:%M:%S") + " 手机列表无变化"
+                    return
+                for kind, key, fields in sales:
+                    if (kind, key) in records:
+                        raise ValueError("订单号重复，请核对页面")
+                    records[kind, key] = fields
+            else:
+                records = parse(read_pages())
+            if not records:
+                raise ValueError("未识别到记录，请让 Edge 显示闲鱼卖家订单、本人商品或消息列表")
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("""CREATE TABLE IF NOT EXISTS inbox (
+                    kind TEXT, ref TEXT, payload TEXT, updated INTEGER, PRIMARY KEY(kind,ref))""")
+                changed = db.total_changes
+                db.executemany(
+                    """INSERT INTO inbox VALUES(?,?,?,?)
+                    ON CONFLICT(kind,ref) DO UPDATE SET payload=excluded.payload,
+                    updated=excluded.updated
+                    WHERE inbox.payload<>excluded.payload""",
+                    [(k, r, json.dumps(v), time.time_ns()) for (k, r), v in records.items()],
+                )
+                count = db.total_changes - changed
+            if phone:
+                self.previous = current
+            self.status = (
+                time.strftime("%H:%M:%S") + f"  读取 {len(records)} 条，新增或更新 {count} 条"
+            )
+        finally:
+            self.lock.release()
+
+    def poll(self):
+        while not self.stop.is_set():
+            reports = []
+            for source in [False, True] if self.phone else [False]:
+                if self.stop.is_set():
+                    break
+                try:
+                    self.collect(source)
+                    reports.append(self.status)
+                except ValueError as exc:
+                    reports.append(str(exc))
+                except Exception:
+                    reports.append("同步失败，请检查本地缓存")
+            self.status = " · ".join(reports)
+            self.stop.wait(60)
+
+    def handle(self, action):
+        if action in ("sync_scan", "sync_phone"):
+            self.collect(action == "sync_phone")
+        elif action in ("sync_start", "sync_both"):
+            if not self.worker or not self.worker.is_alive():
+                self.phone = action == "sync_both"
+                self.stop.clear()
+                self.worker = threading.Thread(target=self.poll, daemon=True)
+                self.worker.start()
+        elif action == "sync_stop":
+            self.stop.set()
+            if self.worker:
+                self.worker.join(26)
+        entries = []
+        if self.path.exists():
+            with closing(sqlite3.connect(self.path)) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='inbox'").fetchone():
+                    for kind, payload in db.execute(
+                        "SELECT kind,payload FROM inbox ORDER BY updated DESC"
+                    ):
+                        entries.append({"kind": kind, "fields": json.loads(payload)})
+        out = io.StringIO()
+        writer = csv.writer(out, delimiter="\t", lineterminator="\n")
+        writer.writerow(HEADER)
+        writer.writerows([e["fields"] for e in entries if e["kind"] == "订单"][:500])
+        return {
+            "entries": entries,
+            "text": out.getvalue(),
+            "status": self.status,
+            "phone": self.phone,
+            "running": bool(self.worker and self.worker.is_alive() and not self.stop.is_set()),
+        }

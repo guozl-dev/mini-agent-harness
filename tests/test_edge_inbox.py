@@ -1,0 +1,106 @@
+import time
+from xml.etree.ElementTree import Element, SubElement
+
+import pytest
+
+from scripts import edge_inbox as edge
+from scripts import phone_sales as phone
+
+
+def row(v="", t="Text", c="", link="", k=""):
+    return dict(v=v, t=t, c=c, l=link, k=k)
+
+
+def test_real_shapes():
+    rows = [
+        row("我卖出的"),
+        row(c="itemStatus--v"),
+        row("演示商品 ¥ 8 .00 卖家", "Hyperlink", "feeds-item-wrap--a", "/item", "123"),
+    ]
+    assert not edge.parse([dict(path="/bought", rows=rows)])
+    assert edge.parse([dict(path="/personal", rows=rows)])["商品", "123"] == [
+        "123",
+        "演示商品",
+        "8.00",
+        "状态待核实",
+    ]
+    with pytest.raises(ValueError):
+        edge.parse([dict(path="/im", rows=[row("安全验证")])])
+
+
+def test_schedule(tmp_path, monkeypatch):
+    chat = [row(c="conversation-item--v"), row("甲"), row("摘要"), row("12:30")]
+    pages = [dict(path="/im", rows=chat + chat + [row(c="chat-main"), row("正文")])]
+    monkeypatch.setattr(edge, "read_pages", lambda: pages)
+    box = edge.Inbox(tmp_path / "db")
+    assert box.handle("sync_scan")["entries"] == [
+        {"kind": "消息", "fields": ["甲", "摘要", "12:30"]}
+    ]
+    assert "更新 0" in box.handle("sync_scan")["status"]
+    chat[2]["v"] = "新摘要"
+    box.handle("sync_start")
+    try:
+        for _ in range(100):
+            if len(box.handle("sync_inbox")["entries"]) == 2:
+                break
+            time.sleep(0.01)
+        assert len(box.handle("sync_inbox")["entries"]) == 2
+    finally:
+        assert not box.handle("sync_stop")["running"]
+    assert not (tmp_path / "db").exists()
+
+
+def card():
+    n = Element("node", text="订单卡片")
+    for v in ("甲, 甲", "交易成功, 交易成功", "", "商品, 商品", "", "联系买家"):
+        SubElement(n, "node", text=v)
+    n[2].attrib.update({"class": "android.widget.ImageView", "bounds": "[50,100][250,300]"})
+    for v in ("¥", "8", ".00"):
+        SubElement(n[4], "node", text=v + "\u200b")
+    return n
+
+
+def test_batch(monkeypatch, tmp_path):
+    listing = [
+        Element("node", {"class": "android.widget.EditText", "text": "搜索卖出的宝贝"}),
+        card(),
+        card(),
+    ]
+    details = [
+        [Element("node", text=f"商品\n¥8.00\n实际到手\n¥7.90\n订单编号\n1234567890\u200b{i}\n复制")]
+        for i in (1, 2)
+    ]
+    frames = iter([listing, details[0], listing, details[1]])
+    monkeypatch.setattr(phone, "screen", lambda: next(frames))
+    monkeypatch.setattr(phone.time, "sleep", lambda _: None)
+    calls = []
+    monkeypatch.setattr(phone, "adb", lambda *args: calls.append(args))
+    box = edge.Inbox(tmp_path / "db")
+    data = box.handle("sync_phone")
+    assert len(data["entries"]) == 2
+    assert "12345678901\t甲\t商品\t8.00\t已付款" in data["text"]
+    assert len(calls) == 4
+    with pytest.raises(ValueError):
+        phone.cards(listing[1:])
+    with pytest.raises(ValueError):
+        phone.detail(details[0], ("甲", "其他", "¥8.00", "交易成功"))
+
+
+def test_peer_only():
+    rows = [
+        row(c="conversation-item--x conversation-item-active--y"),
+        row("示例"),
+        row("摘要"),
+        row("12:30"),
+        row(c="chat-main"),
+        row(c="ant-list-item"),
+        row(c="avatar--x"),
+        row(c="ant-dropdown-trigger message-content--abc"),
+        row("收到的内容"),
+        row(c="ant-list-item"),
+        row(c="ant-dropdown-trigger message-content--abc"),
+        row("自己发送"),
+        row(c="avatar--x"),
+    ]
+    values = list(edge.parse([dict(path="/im", rows=rows)]).values())
+    assert values == [["示例", "摘要", "12:30"], ["示例", "对方消息", "收到的内容"]]
