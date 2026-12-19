@@ -59,8 +59,13 @@ def cards(nodes):
         if n[2].get("class") != "android.widget.ImageView" or value(n[2]):
             continue
         buyer, state, title = map(value, (n[0], n[1], n[3]))
-        money = "".join(value(c) for c in n[4])
-        if not buyer or not title or not re.fullmatch(r"¥\d+(?:\.\d{1,2})?", money):
+        # Multi-quantity orders insert an extra description before the amount.
+        prices = ["".join(value(c) for c in group) for group in list(n)[4:7] if len(group)]
+        prices = [p for p in prices if re.fullmatch(r"¥\d+(?:\.\d{1,2})?", p)]
+        if len(prices) != 1:
+            continue
+        money = prices[0]
+        if not buyer or not title:
             continue
         x, y, r, b = map(int, re.findall(r"-?\d+", n[2].get("bounds", "")))
         if min(x, y) < 0 or r - x < 60 or b - y < 60:

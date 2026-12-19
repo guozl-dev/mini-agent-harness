@@ -198,3 +198,13 @@ def test_quick_mode_never_opens_detail(monkeypatch, tmp_path):
         phone, "open_detail", lambda c: ("订单", "1", ["1", c[0], c[1], "8", "已付款"])
     )
     assert len(box.lookup(data["entries"][0]["fields"])["entries"]) == 2
+
+
+def test_order_with_quantity_line():
+    item = card()
+    item.insert(4, Element("node", text="购买数量:2件"))
+    title = Element("node", {"class": "android.widget.EditText", "text": "搜索卖出的宝贝"})
+    assert phone.cards([title, item])[0][:4] == ("甲", "商品", "¥8.00", "交易成功")
+    item.insert(5, item[5])
+    with pytest.raises(ValueError):
+        phone.cards([title, item])
