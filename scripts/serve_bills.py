@@ -101,7 +101,12 @@ def make_server(
                     return self.reply(503, {"error": "账单不可用，请检查文件后重试"})
                 from examples.shop import dispatch
 
-                result = dispatch(database, data, receipts)
+                if data.get("action") == "sync_edge":
+                    from scripts.edge_order import read_edge
+
+                    result = read_edge()
+                else:
+                    result = dispatch(database, data, receipts)
             except ValueError as exc:
                 return self.reply(
                     400,
