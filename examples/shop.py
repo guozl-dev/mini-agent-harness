@@ -155,6 +155,19 @@ def mutate(db, action, data, receipts):
             )
         return
     order = one(db, "orders", key)
+    if action == "link_receipt":
+        check(
+            order["stage"] not in ("待收款", "已取消") and not order["receipt"],
+            "只能补关联未绑定流水的已收款订单",
+        )
+        token = field(data, "receipt", 80, True)
+        check(
+            any(r["token"] == token and r["amountFen"] == order["price"] for r in receipts),
+            "收款金额不符或流水不存在",
+        )
+        db.execute("UPDATE orders SET receipt=? WHERE id=?", (token, key))
+        event(db, key, order["stage"], "补关联收款，未重复计入收入")
+        return
     if action == "file":
         check(order["stage"] not in ("已取消", "已验收"), "订单已结束")
         name = field(data, "name", 160, True)
@@ -293,16 +306,28 @@ def assist(state, text):
     )
     result = registry.execute(ToolCall(id="shop", name=tool))
     check(result.ok, "无法完成，请核对名称与金额")
-    return {**json.loads(result.output), "tool": tool}
+    return {**json.loads(result.output), "tool": tool, "durationMs": result.duration_ms}
 
 
 def dispatch(path: Path, data: dict, receipts: list) -> dict:
+    action = data.get("action")
+    if isinstance(action, str) and action.startswith("backup_"):
+        from examples.shop_backup import backup_action
+
+        return backup_action(path, data)
+    if isinstance(action, str) and action.startswith("sync_"):
+        from examples.shop_sync import sync_action
+
+        return sync_action(path, data)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(SCHEMA)
-        action = data.get("action")
+        if action == "advice":
+            from examples.shop_advice import advice
+
+            return advice(snapshot(db, receipts), field(data, "text", 300, True))
         if action == "download":
             row = one(db, "files", data.get("id"))
             return {"name": row["name"], "body": base64.b64encode(row["body"]).decode()}

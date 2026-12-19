@@ -117,3 +117,13 @@ def test_receipt_backfill_is_atomic(api):
     assert "软件" in api("assist", text="哪些脚本服务还没有交付？")["answer"]
     assert "12.00" in api("assist", text="一月没有匹配服务费的订单")["answer"]
     assert "有 0 笔" in api("assist", text="二月未匹配服务费的收款")["answer"]
+
+
+def test_payment_link_after_import_does_not_duplicate_sales(api):
+    api("sync_import", text="平台单号,买家,商品,金额元,状态\n001,试用,软件,12,已付款")
+    before = api("assist", text="销售统计")["answer"]
+    order = api("link_receipt", id=1, receipt="test")["orders"][0]
+    assert order["receipt"] == "test" and order["stage"] == "已收款"
+    assert api("assist", text="销售统计")["answer"] == before
+    with pytest.raises(ValueError):
+        api("link_receipt", id=1, receipt="test")

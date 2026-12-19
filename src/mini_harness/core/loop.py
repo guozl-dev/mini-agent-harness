@@ -19,6 +19,7 @@ from .context import ContextManager
 from .memory import MemoryStore
 from .state import RunRecord, StateStore
 from .tools import ToolRegistry
+from .trace import TraceRecorder
 
 
 class LoopState(StrEnum):
@@ -46,6 +47,7 @@ class AgentLoop:
         store: StateStore | None = None,
         context: ContextManager | None = None,
         memory: MemoryStore | None = None,
+        trace: TraceRecorder | None = None,
         max_steps: int = 8,
         system_prompt: str = "You are a careful agent. Use tools when needed.",
     ) -> None:
@@ -53,6 +55,7 @@ class AgentLoop:
             raise ValueError("max_steps must be >= 1")
         self.provider = provider
         self.tools = tools
+        self.trace = trace
         self.store = store or StateStore()
         self.context = context or ContextManager()
         self.memory = memory
@@ -84,11 +87,29 @@ class AgentLoop:
 
     # -- internals ------------------------------------------------------
     def _drive(self, run_id: str, messages: list[Message], *, start_step: int) -> RunResult:
+        if self.trace is None:
+            return self._steps(run_id, messages, start_step)
+        self.trace.begin()
+        success = False
+        try:
+            result = self._steps(run_id, messages, start_step)
+            success = result.status == "finished"
+            return result
+        finally:
+            self.trace.finish(success)
+
+    def _steps(self, run_id: str, messages: list[Message], start_step: int) -> RunResult:
         for step_no in range(start_step, self.max_steps + 1):
             self.state = LoopState.PLANNING
             prepared = self.context.assemble(messages)
             specs = self.tools.specs() if self.tools else None
-            response = self.provider.complete(prepared, specs)
+            if self.trace is None:
+                response = self.provider.complete(prepared, specs)
+            else:
+                with self.trace.call(step_no, "provider") as event:
+                    response = self.provider.complete(prepared, specs)
+                    event.record_usage(response.usage)
+                    event.ok = True
             messages.append(
                 Message(
                     role="assistant",
@@ -107,7 +128,14 @@ class AgentLoop:
             observations: list[Message] = []
             assert self.tools is not None  # has_tool_calls implies a registry
             for call in response.tool_calls:
-                observation = self.tools.execute(call)
+                if self.trace is None:
+                    observation = self.tools.execute(call)
+                else:
+                    names = self.tools.names()
+                    number = names.index(call.name) + 1 if call.name in names else None
+                    with self.trace.call(step_no, "tool", number) as event:
+                        observation = self.tools.execute(call)
+                        event.ok = observation.ok
                 self.store.record_tool_call(
                     run_id,
                     step_no,

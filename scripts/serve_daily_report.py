@@ -37,6 +37,12 @@ def make_server(provider: LLMProvider | None = None, port: int = 6150) -> HTTPSe
             self.wfile.write(data)
 
         def do_POST(self) -> None:
+            # On Windows, closing with unread request bytes can reset a short error response.
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self.reply(400, {"error": "invalid_length"})
+            raw = self.rfile.read(length) if 0 < length <= 65536 else b""
             if self.path != "/harness/daily-report":
                 return self.reply(404, {"error": "not_found"})
             if (
@@ -48,12 +54,9 @@ def make_server(provider: LLMProvider | None = None, port: int = 6150) -> HTTPSe
             if self.headers.get_content_type() != "application/json":
                 return self.reply(415, {"error": "expected_json"})
             try:
-                length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 4096:
                     return self.reply(413, {"error": "invalid_length"})
-                payload = json.loads(
-                    self.rfile.read(length).decode(), object_pairs_hook=unique_fields
-                )
+                payload = json.loads(raw.decode(), object_pairs_hook=unique_fields)
                 if not isinstance(payload, dict):
                     raise ValueError("expected object")
                 report = generate_report(payload, provider)

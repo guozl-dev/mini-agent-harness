@@ -1,5 +1,7 @@
 # mini-agent-harness
 
+[0.2.0 运行与评测指南](docs/release-0.2.md) · [调用链报告](docs/tracing.md) · [合成数据演示](docs/shop-demo.mp4)
+
 一个**可审计、可恢复、可控**的轻量 Agent 运行时（Harness），从零实现，不依赖 LangChain / LangGraph 等编排框架。
 
 > 目标：让 Agent 的四个核心问题都有明确答案——**loop 怎么转、状态放哪、上下文怎么裁、工具边界画在哪**。
@@ -28,7 +30,7 @@
 | Phase 1 | Harness 内核：任务循环状态机、SQLite 状态持久化、上下文预算裁剪、工具 allowlist | ✅ 已完成 |
 | Phase 2 | AI 自闭环：pytest 沙箱 → 机器可读反馈 → 改码 → 重跑直到全绿（可演示） | ✅ 已完成 |
 | Phase 3 | 分层记忆：工作/情景/长期 + 离线巩固 + 遗忘与污染防护 | ✅ 已完成 |
-| Phase 4 | 规划式召回（超越向量 top-k）+ 工程纪律（e2e/mock/覆盖率门槛/CI 门禁）+ v0.1.0 | ✅ 已完成 |
+| Phase 4 | 规划式召回（与单次文本检索比较）+ 工程纪律（e2e/mock/覆盖率门槛/CI 门禁）+ v0.1.0 | ✅ 已完成 |
 | Phase 5 | MCP 工具接入：stdio 服务器挂载、工具命名空间、白名单、失败隔离 | ✅ 已完成 |
 
 ## 设计取舍（为什么不用现成框架）
@@ -45,7 +47,7 @@
 
 ```bash
 uv venv && uv pip install -e ".[dev]"   # 或 python -m venv .venv && pip install -e ".[dev]"
-python -m pytest                        # 期望 57 passed
+python -m pytest                        # 执行全量回归
 
 python scripts/demo_repair.py           # 自闭环修复演示（零成本，可直接录屏）
 python scripts/demo_self_repair.py      # 给本仓库注入 bug，再让 harness 修好它
@@ -182,7 +184,7 @@ python scripts/demo_self_repair.py --provider env   # 真模型来修
 injected bug: src/mini_harness/core/evaluation.py (hit_rate denominator off by one)
 status     : finished
 attempt 1: failed=0 changed=['src/mini_harness/core/evaluation.py']
-final      : passed=57 failed=0
+final      : passed=<实际通过数> failed=0
 restored   : True
 ```
 

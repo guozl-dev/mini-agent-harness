@@ -29,7 +29,8 @@ def test_agent_runs_tests_as_a_tool_and_records_memory(tmp_path) -> None:
         result = runner.run()
         return f"passed={result.passed} failed={result.failed}"
 
-    registry = ToolRegistry()
+    # The nested pytest process has its own deadline, including cold Python startup.
+    registry = ToolRegistry(timeout_s=runner.timeout_s + 5)
     registry.register(
         ToolSpec(name="run_tests", description="run pytest", parameters={"type": "object"}),
         run_tests,

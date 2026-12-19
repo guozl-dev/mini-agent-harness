@@ -12,6 +12,12 @@ ORIGINS = {"http://127.0.0.1:5175", "http://localhost:5175"}
 
 
 class BillsServer(HTTPServer):
+    feed = None
+
+    def service_actions(self) -> None:
+        if self.feed is not None:
+            self.feed.poll()
+
     def handle_error(self, request, client_address) -> None:
         # Suppress the standard traceback even if a client disconnects mid-response.
         pass
@@ -23,6 +29,7 @@ def make_server(
     *,
     notes: dict[str, str] | None = None,
     database: Path | None = None,
+    orders_file: Path | None = None,
 ) -> HTTPServer:
     paths = tuple(archives)
 
@@ -46,6 +53,11 @@ def make_server(
             self.reply(code, {"error": "invalid_request"})
 
         def do_POST(self) -> None:
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self.reply(400, {"error": "输入格式错误"})
+            raw = self.rfile.read(size) if 0 < size <= 65536 else None
             if self.path != "/harness/shop":
                 return self.reply(501, {"error": "invalid_request"})
             if database is None:
@@ -59,10 +71,9 @@ def make_server(
             ):
                 return self.reply(403, {"error": "请求来源不受支持"})
             try:
-                size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 5800000:
                     return self.reply(413, {"error": "请求内容过大"})
-                data = json.loads(self.rfile.read(size))
+                data = json.loads(raw if raw is not None else self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise ValueError
             except (ValueError, RecursionError):
@@ -70,13 +81,24 @@ def make_server(
             receipts = []
             unavailable = False
             try:
-                months = [reconcile(p, receipts=receipts)["month"] for p in paths]
+                needs_bills = data.get("action") not in ("download",) and not str(
+                    data.get("action")
+                ).startswith(("backup_", "sync_"))
+                months = (
+                    [reconcile(p, receipts=receipts)["month"] for p in paths] if needs_bills else []
+                )
                 if len(set(months)) != len(months):
                     raise ValueError
             except Exception:
                 receipts = []
                 unavailable = True
             try:
+                if unavailable and (
+                    data.get("action") == "advice"
+                    or data.get("action") == "assist"
+                    and any(k in str(data.get("text", "")) for k in ("账单", "服务费"))
+                ):
+                    return self.reply(503, {"error": "账单不可用，请检查文件后重试"})
                 from examples.shop import dispatch
 
                 result = dispatch(database, data, receipts)
@@ -91,6 +113,8 @@ def make_server(
                 )
             except Exception:
                 return self.reply(500, {"error": "本机业务库不可用，请检查启动环境"})
+            if data.get("action") == "sync_list":
+                result["feedStatus"] = self.server.feed.status if self.server.feed else ""
             self.reply(200, {**result, "billsUnavailable": unavailable})
 
         def do_GET(self) -> None:
@@ -115,13 +139,24 @@ def make_server(
                 return self.reply(500, {"error": "bills_unavailable"})
             self.reply(200, {"months": months})
 
-    return BillsServer(("127.0.0.1", port), Handler)
+    feed = None
+    if orders_file is not None:
+        from examples.shop_feed import LocalFeed
+
+        if database is None or orders_file.suffix.lower() not in {".csv", ".tsv"}:
+            raise ValueError("本机自动同步需要业务库和指定的 CSV 或 TSV")
+        feed = LocalFeed(orders_file, database)
+    server = BillsServer(("127.0.0.1", port), Handler)
+    server.feed = feed
+    return server
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archives", nargs="+", type=Path)
+    parser.add_argument("archives", nargs="*", type=Path)
     parser.add_argument("--database", type=Path)
     args = parser.parse_args()
+    if not args.archives and not args.database:
+        parser.error("请指定业务库或至少一份账单")
     with make_server(args.archives, database=args.database) as server:
         server.serve_forever()
