@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from examples.shop_intent import parse_intent
+from examples.shop_match import apply_matches, receipt_digest, review
 from mini_harness.core.tools import ToolRegistry
 from mini_harness.llm.types import ToolCall, ToolSpec
 
@@ -241,6 +242,7 @@ def snapshot(db, receipts):
         files=rows("SELECT id,orderId,name,created FROM files ORDER BY id DESC"),
         events=rows("SELECT * FROM events ORDER BY id DESC"),
         receipts=receipts,
+        matching={**review(orders, receipts)[0], "receiptDigest": receipt_digest(receipts)},
         revision=db.execute("SELECT value FROM revision").fetchone()[0],
     )
 
@@ -336,7 +338,7 @@ def dispatch(path: Path, data: dict, receipts: list) -> dict:
     if isinstance(action, str) and action.startswith("sync_"):
         from examples.shop_sync import sync_action
 
-        return sync_action(path, data)
+        return sync_action(path, data, receipts)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
@@ -357,6 +359,15 @@ def dispatch(path: Path, data: dict, receipts: list) -> dict:
                 data.get("revision") == db.execute("SELECT value FROM revision").fetchone()[0],
                 "数据已变化，请先刷新",
             )
+            if action == "match_receipts":
+                check(
+                    data.get("receiptDigest") == receipt_digest(receipts),
+                    "账单已变化或缺少预览，请刷新后重新核对",
+                )
+                matched = apply_matches(db, receipts)
+                if matched:
+                    db.execute("UPDATE revision SET value=value+1")
+                return {**snapshot(db, receipts), "matchedCount": matched}
             try:
                 mutate(db, action, data, receipts)
             except sqlite3.IntegrityError as exc:

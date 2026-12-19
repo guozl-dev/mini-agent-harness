@@ -7,7 +7,8 @@ from examples.shop_sync import sync_action
 
 
 class LocalFeed:
-    def __init__(self, path: Path, database: Path):
+    def __init__(self, path: Path, database: Path, load_receipts=None):
+        self.load_receipts = load_receipts
         self.path = path.absolute()
         self.database = database
         self.status = "等待本机订单文件"
@@ -36,6 +37,7 @@ class LocalFeed:
                 self.status = "订单文件已处理，等待更新"
                 return
             current = sync_action(self.database, {"action": "sync_list"})
+            receipts = self.load_receipts() if self.load_receipts else []
             sync_action(
                 self.database,
                 {
@@ -43,6 +45,7 @@ class LocalFeed:
                     "revision": current["revision"],
                     "text": raw.decode("utf-8-sig"),
                 },
+                receipts,
             )
             self.processed = raw
             self.status = "订单文件已处理，等待更新"

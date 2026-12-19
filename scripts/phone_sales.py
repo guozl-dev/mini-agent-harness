@@ -204,6 +204,8 @@ def lookup(fields):
 def paginate(chats, cancel, pages=5):
     fast = chats == "fast"
     chats = chats is True
+    if cancel.is_set():
+        return
     nodes = screen()
     seen = set()
     for index in range(pages):
@@ -238,6 +240,8 @@ def paginate(chats, cancel, pages=5):
             if cards(nodes) != initial:
                 raise ValueError("列表发生变化，已停止翻页")
         x, y, r, b = bounds(view)
+        if b - y < 400 and fast:
+            raise ValueError("可滚动区域过小，已暂停")
         if b - y < 400 or cancel.is_set():
             return
         mid = str((x + r) // 2)
@@ -252,6 +256,8 @@ def paginate(chats, cancel, pages=5):
             "740",
         )
         time.sleep(0.7)
+        if cancel.is_set():
+            return
         nodes = screen()
 
 

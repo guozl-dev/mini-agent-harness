@@ -107,3 +107,25 @@ def test_local_feed_waits_for_stable_input_and_never_replays(ledger, tmp_path, m
     feed.poll()
     assert "未导入" in feed.status
     assert dispatch(ledger, {"action": "list"}, []) == state
+
+
+def test_feed_matches_after_ledger_becomes_readable(ledger, tmp_path):
+    from examples.shop_feed import LocalFeed
+
+    source = tmp_path / "incoming.csv"
+    source.write_text(HEADER + ROW, encoding="utf-8")
+
+    def unavailable():
+        raise ValueError("unreadable")
+
+    feed = LocalFeed(source, ledger, unavailable)
+    feed.poll()
+    feed.last_check = 0
+    feed.poll()
+    assert not dispatch(ledger, {"action": "list"}, [])["orders"]
+    bills = [dict(reference="001", token="demo", feeFen=1, amountFen=105)]
+    feed.load_receipts = lambda: bills
+    for _ in range(2):
+        feed.last_check = 0
+        feed.poll()
+    assert dispatch(ledger, {"action": "list"}, bills)["matching"]["linked"] == 1

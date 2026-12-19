@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import sqlite3
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -39,9 +41,18 @@ def make_server(
     orders_file: Path | None = None,
 ) -> HTTPServer:
     from scripts.edge_inbox import Inbox
+    from scripts.shop_runs import RunLog
 
+    runs = RunLog(database) if database else None
     inbox = Inbox(database) if database else None
     paths = tuple(archives)
+
+    def load_receipts():
+        receipts = []
+        months = [reconcile(p, receipts=receipts)["month"] for p in paths]
+        if len(set(months)) != len(months):
+            raise ValueError("存在重复月份")
+        return receipts
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 5
@@ -50,6 +61,11 @@ def make_server(
             pass
 
         def reply(self, status: int, body: dict) -> None:
+            if runs and getattr(self, "tracked", None):
+                try:
+                    runs.write(self.tracked, self.started, body, status)
+                except (OSError, sqlite3.Error):
+                    pass
             data = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -88,33 +104,46 @@ def make_server(
                     raise ValueError
             except (ValueError, RecursionError):
                 return self.reply(400, {"error": "输入格式错误"})
+            self.started = time.perf_counter()
+            self.tracked = data.get("action") if isinstance(data.get("action"), str) else None
             receipts = []
             unavailable = False
             try:
-                needs_bills = data.get("action") not in ("download",) and not str(
-                    data.get("action")
-                ).startswith(("backup_", "sync_"))
-                months = (
-                    [reconcile(p, receipts=receipts)["month"] for p in paths] if needs_bills else []
+                needs_bills = (
+                    data.get("action") == "sync_import"
+                    or data.get("action") not in ("download",)
+                    and not str(data.get("action")).startswith(("backup_", "sync_", "kb_", "runs_"))
                 )
-                if len(set(months)) != len(months):
-                    raise ValueError
+                if needs_bills:
+                    receipts = load_receipts()
             except Exception:
                 receipts = []
                 unavailable = True
             try:
                 if unavailable and (
-                    data.get("action") == "advice"
+                    data.get("action") in ("advice", "match_receipts")
                     or data.get("action") == "assist"
                     and any(k in str(data.get("text", "")) for k in ("账单", "服务费"))
                 ):
                     return self.reply(503, {"error": "账单不可用，请检查文件后重试"})
                 from examples.shop import dispatch
 
-                if data.get("action") == "sync_reply":
+                if runs and data.get("action") == "runs_list":
+                    result = runs.read()
+                elif inbox and data.get("action") in (
+                    "kb_list",
+                    "kb_save",
+                    "kb_delete",
+                    "kb_search",
+                    "kb_eval",
+                ):
+                    from scripts.shop_service import knowledge
+
+                    result = knowledge(database, inbox, data)
+                elif data.get("action") == "sync_reply":
                     from scripts.shop_service import reply
 
-                    result = reply(data.get("text"))
+                    result = reply(data.get("text"), database, inbox)
                 elif inbox and data.get("action") in ("sync_send", "sync_deliver"):
                     from scripts.shop_service import send
 
@@ -122,6 +151,8 @@ def make_server(
                 elif inbox and data.get("action") == "sync_lookup":
                     result = inbox.lookup(data.get("fields"))
                 elif inbox and data.get("action") in (
+                    "sync_fast_resume",
+                    "sync_fast_full",
                     "sync_fast",
                     "sync_history",
                     "sync_all_orders",
@@ -184,7 +215,7 @@ def make_server(
 
         if database is None or orders_file.suffix.lower() not in {".csv", ".tsv"}:
             raise ValueError("本机自动同步需要业务库和指定的 CSV 或 TSV")
-        feed = LocalFeed(orders_file, database)
+        feed = LocalFeed(orders_file, database, load_receipts)
     server = BillsServer(("127.0.0.1", port), Handler)
     server.inbox = inbox
     server.feed = feed

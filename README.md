@@ -1,10 +1,34 @@
-# mini-agent-harness
+# MiniHarness
 
-[1.0.1 正式版说明](RELEASE.md) · [配套项目使用说明](https://github.com/guozl-dev/mini-agent-harness/blob/v1.0.0/docs/release-0.2.md)
+用 Python 构建可追踪的 Agent 运行时。以本地客服为例，演示如何检索商品资料、校验模型回答，再追踪调用耗时和回退原因。
 
-Windows 本机运行。默认使用快速扫描，只读当前列表。补查单号时才需要打开订单详情。客服和虚拟交付仅在用户确认后尝试发送。
+[版本说明](RELEASE.md) · [演示视频](docs/shop-demo.mp4) · [启动指南](docs/release-0.2.md)
 
-[0.2.0 运行与评测指南](docs/release-0.2.md) · [调用链报告](docs/tracing.md) · [合成数据演示](docs/shop-demo.mp4)
+## 1.1.0 工作流
+
+```mermaid
+flowchart LR
+  A[客服咨询] --> B[敏感信息过滤]
+  C[(FAQ 与在售商品)] --> D[词项检索 · Top 3]
+  B --> D
+  D --> E[本机 Ollama]
+  E --> F{能否核实引用}
+  F -->|是| G[展示草稿及来源]
+  F -->|否| H[提示人工核实]
+  D -. 耗时与命中数 .-> I[(本机运行记录)]
+  E -. Token 用量 .-> I
+  J[合成样例] --> D
+```
+
+在项目根目录运行以下命令，使用合成数据复现检索评测。无需客户数据或模型密钥。
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m scripts.eval_shop_rag
+python -m pytest
+```
+
+评测含 6 条可回答问题、4 条无匹配或敏感问题。Hit@1、Hit@3 和 MRR 只统计可回答组，拒答率单独统计。这是词项检索的回归测试，不用于估算真实业务准确率。另见[通用 Agent 调用链报告](docs/tracing.md)。
 
 一个**可审计、可恢复、可控**的轻量 Agent 运行时（Harness），从零实现，不依赖 LangChain / LangGraph 等编排框架。
 

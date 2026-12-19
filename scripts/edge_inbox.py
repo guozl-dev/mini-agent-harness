@@ -187,7 +187,15 @@ class Inbox:
         finally:
             self.lock.release()
 
-    def save(self, records):
+    @staticmethod
+    def checkpoint(db):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='fast_checkpoint'").fetchone():
+            row = db.execute("SELECT page,cards FROM fast_checkpoint WHERE id=1").fetchone()
+            if row:
+                return {"page": row[0], "cards": json.loads(row[1])}
+        return None
+
+    def save(self, records, checkpoint=None):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS inbox (
                 kind TEXT, ref TEXT, payload TEXT, updated INTEGER, PRIMARY KEY(kind,ref))""")
@@ -200,6 +208,10 @@ class Inbox:
                 [(k, r, json.dumps(v), time.time_ns()) for (k, r), v in records.items()],
             )
             count = db.total_changes - changed
+            if checkpoint:
+                db.execute("""CREATE TABLE IF NOT EXISTS fast_checkpoint (
+                    id INTEGER PRIMARY KEY, page INTEGER NOT NULL, cards TEXT NOT NULL)""")
+                db.execute("INSERT OR REPLACE INTO fast_checkpoint VALUES(1,?,?)", checkpoint)
         return count
 
     def batch(self, chats, pages=5):
@@ -211,19 +223,55 @@ class Inbox:
         seen = {}
         count = page = 0
         try:
-            for page, rows in paginate(chats, self.stop, pages):
+            fast = chats in ("fast", "full", "resume")
+            offset = streak = 0
+            anchor = None
+            known = set()
+            if fast and self.path.exists():
+                with closing(sqlite3.connect(self.path)) as db:
+                    if chats == "resume":
+                        anchor = self.checkpoint(db)
+                    elif (
+                        chats == "fast"
+                        and db.execute("SELECT 1 FROM sqlite_master WHERE name='inbox'").fetchone()
+                    ):
+                        known = set(db.execute("SELECT kind,ref FROM inbox WHERE kind='速览'"))
+            if chats == "resume":
+                if not anchor:
+                    raise ValueError("没有可续扫的断点")
+                offset = anchor["page"] - 1
+            for page, rows in paginate("fast" if fast else chats, self.stop, pages):
+                checkpoint = None
+                if fast:
+                    cards = [fields for _, _, fields in rows]
+                    if anchor and page == 1 and cards != anchor["cards"]:
+                        raise ValueError("当前屏与断点不一致，请恢复断点卡片顺序后重试")
+                    checkpoint = (offset + page, json.dumps(cards))
                 fresh = {}
                 for kind, key, fields in rows:
                     if (kind, key) in seen and seen[kind, key] != fields:
                         raise ValueError("同一单号内容冲突，已停止")
                     fresh[kind, key] = fields
                 if fresh:
-                    count += self.save(fresh)
+                    # Overlap alone cannot establish a known boundary.
+                    if chats == "fast" and fresh.keys() <= known and fresh.keys() - seen.keys():
+                        streak += 1
+                    else:
+                        streak = 0
+                    count += self.save(fresh, checkpoint)
                     seen.update(fresh)
-                self.status = f"第 {page} 屏 · 去重后 {len(seen)} 条 · 新增或更新 {count} 条"
+                progress = f"去重后 {len(seen)} 条 · 新增或更新 {count} 条"
+                self.status = f"第 {offset + page} 屏 · {progress}"
+                if streak == 2:
+                    break
+            if fast and page and (streak == 2 or (page < pages and not self.stop.is_set())):
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute("DELETE FROM fast_checkpoint")
             reason = (
                 "已停止"
                 if self.stop.is_set()
+                else "连续两屏均为已缓存卡片，增量扫描结束"
+                if streak == 2
                 else "达到本批上限"
                 if page == pages
                 else "列表不再移动"
@@ -266,6 +314,7 @@ class Inbox:
         return self.handle("sync_inbox")
 
     def handle(self, action):
+        modes = {"sync_fast": "fast", "sync_fast_resume": "resume", "sync_fast_full": "full"}
         if action == "sync_history":
             pages = read_pages(history=True)
             if len(pages) != 1 or pages[0]["path"] != "/im":
@@ -278,7 +327,7 @@ class Inbox:
                 raise ValueError("未识别到正文，请检查 Edge 已打开的会话")
             changed = self.save(records)
             self.status = f"已打开会话 · 可识别正文 {len(records)} 条，新增 {changed} 条"
-        elif action in ("sync_orders_pages", "sync_chat_pages", "sync_all_orders", "sync_fast"):
+        elif action in (*modes, "sync_orders_pages", "sync_chat_pages", "sync_all_orders"):
             if self.worker and self.worker.is_alive():
                 raise ValueError("请先停止当前同步")
             self.stop.clear()
@@ -287,8 +336,8 @@ class Inbox:
             self.worker = threading.Thread(
                 target=self.batch,
                 args=(
-                    "fast" if action == "sync_fast" else action == "sync_chat_pages",
-                    500 if action in ("sync_fast", "sync_all_orders") else 5,
+                    modes.get(action, action == "sync_chat_pages"),
+                    500 if action in (*modes, "sync_all_orders") else 5,
                 ),
                 daemon=True,
             )
@@ -306,9 +355,13 @@ class Inbox:
             self.stop.set()
             if self.worker:
                 self.worker.join(26)
+        # A worker finishing during this read still needs one final UI refresh.
+        alive = bool(self.worker and self.worker.is_alive())
         entries = []
+        checkpoint = None
         if self.path.exists():
             with closing(sqlite3.connect(self.path)) as db:
+                checkpoint = self.checkpoint(db)
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='inbox'").fetchone():
                     for kind, payload in db.execute(
                         "SELECT kind,payload FROM inbox ORDER BY updated DESC"
@@ -320,9 +373,10 @@ class Inbox:
         writer.writerows([e["fields"] for e in entries if e["kind"] == "订单"][:500])
         return {
             "entries": entries,
+            "checkpoint": checkpoint,
             "text": out.getvalue(),
             "status": self.status,
             "phone": self.phone,
-            "paging": self.paging and bool(self.worker and self.worker.is_alive()),
-            "running": bool(self.worker and self.worker.is_alive() and not self.stop.is_set()),
+            "paging": self.paging and alive,
+            "running": alive and not self.stop.is_set(),
         }

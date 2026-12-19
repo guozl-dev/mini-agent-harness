@@ -8,11 +8,12 @@ from io import StringIO
 from pathlib import Path
 
 from examples.shop import SCHEMA, check, field, mutate, one
+from examples.shop_match import apply_matches
 
 HEADER = ["平台单号", "买家", "商品", "金额元", "状态"]
 
 
-def _import(db: sqlite3.Connection, text: str) -> dict:
+def _import(db: sqlite3.Connection, text: str) -> tuple[dict, set[str]]:
     text = text.removeprefix("\ufeff")
     reader = csv.reader(
         StringIO(text, newline=""),
@@ -21,6 +22,7 @@ def _import(db: sqlite3.Connection, text: str) -> dict:
     )
     summary = dict(created=0, paid=0, cancelled=0, skipped=0)
     seen = set()
+    paid = set()
     try:
         check(next(reader, []) == HEADER, "请按示例填写表头")
         for row in reader:
@@ -41,6 +43,8 @@ def _import(db: sqlite3.Connection, text: str) -> dict:
             check(price > 0, "金额必须大于零")
             stage = field(data, "状态", 8, True)
             check(stage in ("待付款", "已付款", "已取消"), "状态须为待付款、已付款或已取消")
+            if stage == "已付款":
+                paid.add(reference)
             order = db.execute(
                 """SELECT o.*, c.name AS buyer FROM orders o JOIN customers c
                 ON c.id=o.customer WHERE reference=?""",
@@ -98,10 +102,10 @@ def _import(db: sqlite3.Connection, text: str) -> dict:
         check(seen, "请添加订单")
     except (ValueError, csv.Error) as exc:
         raise ValueError(f"第 {reader.line_num} 行 · {exc}") from exc
-    return summary
+    return summary, paid
 
 
-def sync_action(path: Path, data: dict) -> dict:
+def sync_action(path: Path, data: dict, receipts: list | None = None) -> dict:
     """Preview or apply one batch under the shared revision lock."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
@@ -114,11 +118,14 @@ def sync_action(path: Path, data: dict) -> dict:
         if action != "sync_list":
             check(data.get("revision") == revision, "数据已变化，请刷新后重试")
         summary = None
+        matched = 0
         if action in ("sync_preview", "sync_import"):
-            summary = _import(db, field(data, "text", 300000, True))
+            summary, paid = _import(db, field(data, "text", 300000, True))
             if action == "sync_preview":
                 db.rollback()
                 return dict(revision=revision, summary=summary)
+            if receipts:
+                matched = apply_matches(db, receipts, paid)
         elif action == "sync_confirm":
             key = data.get("id")
             order = one(db, "orders", key)
@@ -140,4 +147,9 @@ def sync_action(path: Path, data: dict) -> dict:
         queue = db.execute("""SELECT o.id,o.reference,o.title,o.delivery,c.name AS buyer
             FROM orders o JOIN customers c ON c.id=o.customer
             WHERE o.kind='虚拟商品' AND o.stage IN ('已收款','待交付') ORDER BY o.id""")
-        return dict(revision=revision, queue=[dict(row) for row in queue], summary=summary)
+        return dict(
+            revision=revision,
+            queue=[dict(row) for row in queue],
+            summary=summary,
+            **({"matchedCount": matched} if action == "sync_import" else {}),
+        )

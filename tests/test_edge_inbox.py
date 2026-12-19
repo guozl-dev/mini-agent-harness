@@ -208,3 +208,74 @@ def test_order_with_quantity_line():
     item.insert(5, item[5])
     with pytest.raises(ValueError):
         phone.cards([title, item])
+
+
+def quick(name):
+    return phone.summary((name, "测试", "¥1", "交易成功"))
+
+
+def test_incremental_cached_boundary(monkeypatch, tmp_path):
+    visited = []
+
+    def pages(mode, cancel, limit):
+        assert mode == "fast"
+        for index, names in enumerate(["甲", "甲", "新", "乙", "乙丙", "旧"], 1):
+            visited.append(index)
+            yield index, [quick(name) for name in names]
+
+    monkeypatch.setattr(phone, "paginate", pages)
+    box = edge.Inbox(tmp_path / "db")
+    box.save({(k, r): fields for k, r, fields in map(quick, "甲乙丙")})
+    box.batch("fast", 10)
+    assert visited == [1, 2, 3, 4, 5]
+    assert "增量扫描结束" in box.status
+    assert box.handle("sync_inbox")["checkpoint"] is None
+    visited.clear()
+    box.handle("sync_fast_full")
+    box.worker.join(5)
+    assert visited == [1, 2, 3, 4, 5, 6]
+    assert len(box.handle("sync_inbox")["entries"]) == 5
+
+
+def test_resume_requires_same_screen(monkeypatch, tmp_path):
+    def disconnect(*args):
+        yield 1, [quick("甲")]
+        yield 2, [quick("乙"), quick("丙")]
+        raise ValueError("手机断开")
+
+    monkeypatch.setattr(phone, "paginate", disconnect)
+    path = tmp_path / "db"
+    edge.Inbox(path).batch("fast")
+    box = edge.Inbox(path)
+    anchor = box.handle("sync_inbox")["checkpoint"]
+    assert anchor == {"page": 2, "cards": [quick("乙")[2], quick("丙")[2]]}
+    box.batch("resume")
+    assert "断点不一致" in box.status
+    assert box.handle("sync_inbox")["checkpoint"] == anchor
+
+    def resume(*args):
+        yield 1, [quick("乙"), quick("丙")]
+        yield 2, [quick("丁")]
+
+    monkeypatch.setattr(phone, "paginate", resume)
+    box.handle("sync_fast_resume")
+    box.worker.join(5)
+    state = box.handle("sync_inbox")
+    assert state["checkpoint"] is None
+    assert len(state["entries"]) == 4
+    assert len(state["text"].splitlines()) == 1
+
+
+def test_fast_cancel_or_limit(monkeypatch, tmp_path):
+    def pages(mode, cancel, limit):
+        yield 1, [quick("甲")]
+        if limit > 1:
+            cancel.set()
+
+    monkeypatch.setattr(phone, "paginate", pages)
+    box = edge.Inbox(tmp_path / "db")
+    box.batch("fast", 1)
+    assert box.handle("sync_inbox")["checkpoint"]["page"] == 1
+    box.batch("resume")
+    assert "已停止" in box.status
+    assert box.handle("sync_inbox")["checkpoint"]["page"] == 1
